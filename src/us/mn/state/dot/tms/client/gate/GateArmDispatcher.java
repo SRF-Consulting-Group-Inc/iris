@@ -17,12 +17,15 @@ package us.mn.state.dot.tms.client.gate;
 
 import java.awt.Color;
 import java.awt.event.ActionEvent;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.TreeSet;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import us.mn.state.dot.sonar.client.TypeCache;
 import us.mn.state.dot.tms.ActionPlan;
 import us.mn.state.dot.tms.ActionPlanHelper;
@@ -31,6 +34,7 @@ import us.mn.state.dot.tms.CameraPreset;
 import us.mn.state.dot.tms.DeviceAction;
 import us.mn.state.dot.tms.DeviceActionHelper;
 import us.mn.state.dot.tms.DMS;
+import us.mn.state.dot.tms.DMSHelper;
 import us.mn.state.dot.tms.GateArm;
 import us.mn.state.dot.tms.GateArmHelper;
 import us.mn.state.dot.tms.GateArmInterlock;
@@ -38,8 +42,12 @@ import us.mn.state.dot.tms.GateArmState;
 import us.mn.state.dot.tms.GeoLoc;
 import us.mn.state.dot.tms.GeoLocHelper;
 import us.mn.state.dot.tms.Hashtags;
+import us.mn.state.dot.tms.MsgPattern;
 import us.mn.state.dot.tms.PlanPhase;
 import us.mn.state.dot.tms.PlanPhaseHelper;
+import us.mn.state.dot.tms.SignMessage;
+import us.mn.state.dot.tms.SignMessageHelper;
+import us.mn.state.dot.tms.SystemAttrEnum;
 import us.mn.state.dot.tms.client.MapTab;
 import us.mn.state.dot.tms.client.Session;
 import us.mn.state.dot.tms.client.camera.StreamPanel;
@@ -55,6 +63,7 @@ import us.mn.state.dot.tms.client.widget.IAction;
 import us.mn.state.dot.tms.client.widget.IPanel;
 import static us.mn.state.dot.tms.client.widget.Widgets.UI;
 import us.mn.state.dot.tms.utils.I18N;
+import us.mn.state.dot.tms.utils.MultiString;
 
 /**
  * GateArmDispatcher is a GUI component for deploying gate arms.
@@ -63,6 +72,10 @@ import us.mn.state.dot.tms.utils.I18N;
  * @author John L. Stanley - SRF Consulting
  */
 public class GateArmDispatcher extends IPanel {
+
+	/** Color of the offline note in the confirmation dialog (dark
+	 * orange, readable on the dialog background) */
+	static private final String OFFLINE_COLOR = "#B34700";
 
 	/** Max arms to display on dispatcher */
 	static private final int MAX_ARMS = 6;
@@ -120,7 +133,9 @@ public class GateArmDispatcher extends IPanel {
 	/** Action to open the gate arm */
 	private final IAction open_act = new IAction("gate.arm.open") {
 		protected void doActionPerformed(ActionEvent e) {
-			setPhase(PlanPhase.GATE_ARM_OPEN);
+			requestPhase(this, PlanPhase.GATE_ARM_OPEN,
+				SystemAttrEnum.GATE_CONFIRM_OPEN,
+				"gate.arm.confirm.open");
 		}
 	};
 
@@ -129,23 +144,171 @@ public class GateArmDispatcher extends IPanel {
 		"gate.arm.change")
 	{
 		protected void doActionPerformed(ActionEvent e) {
-			setPhase(PlanPhase.GATE_ARM_CHANGE);
+			requestPhase(this, PlanPhase.GATE_ARM_CHANGE,
+				SystemAttrEnum.GATE_CONFIRM_CHANGE,
+				"gate.arm.confirm.change");
 		}
 	};
 
 	/** Action to close the gate arm */
 	private final IAction close_act = new IAction("gate.arm.close") {
 		protected void doActionPerformed(ActionEvent e) {
-			setPhase(PlanPhase.GATE_ARM_CLOSED);
+			requestPhase(this, PlanPhase.GATE_ARM_CLOSED,
+				SystemAttrEnum.GATE_CONFIRM_CLOSE,
+				"gate.arm.confirm.close");
 		}
 	};
 
-	/** Set action plan phase */
-	private void setPhase(String n) {
+	/** Request an action plan phase, asking the operator to confirm
+	 * first when the system attribute says so.
+	 * @param act Button action, which must still be enabled after the
+	 *            dialog closes.
+	 * @param n Name of the requested phase.
+	 * @param confirm System attribute which enables the dialog.
+	 * @param title I18n key of the dialog title. */
+	private void requestPhase(IAction act, String n,
+		SystemAttrEnum confirm, String title)
+	{
 		ActionPlan ap = selected;
 		PlanPhase pp = PlanPhaseHelper.lookup(n);
-		if (ap != null && pp != null)
-			ap.setPhase(pp);
+		if (ap == null || pp == null)
+			return;
+		if (confirm.getBoolean()) {
+			PlanPhase before = ap.getPhase();
+			if (!confirmPhase(ap, pp, title))
+				return;
+			// Another operator (or the server) may have changed
+			// the plan while the dialog was open
+			if (ap != selected || ap.getPhase() != before ||
+			    !act.isEnabled())
+			{
+				JOptionPane.showMessageDialog(this,
+					I18N.get("gate.arm.confirm.changed"),
+					I18N.get(title) + ": " + ap.getName(),
+					JOptionPane.WARNING_MESSAGE);
+				return;
+			}
+		}
+		ap.setPhase(pp);
+	}
+
+	/** Show the confirmation dialog for a phase change.
+	 * @return true if the operator pressed Yes. */
+	private boolean confirmPhase(ActionPlan ap, PlanPhase pp,
+		String title)
+	{
+		StringBuilder sb = new StringBuilder("<html>");
+		sb.append(html(I18N.get("gate.arm.confirm.ask")));
+		sb.append("<ul>");
+		for (String item: listChanges(ap, pp)) {
+			sb.append("<li>");
+			sb.append(item);
+			sb.append("</li>");
+		}
+		sb.append("</ul></html>");
+		Object[] options = {
+			I18N.get("gate.arm.confirm.yes"),
+			I18N.get("gate.arm.confirm.no")
+		};
+		// No is the default, so Enter and Esc both cancel
+		return JOptionPane.showOptionDialog(this, sb.toString(),
+			I18N.get(title) + ": " + ap.getName(),
+			JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE,
+			null, options, options[1]) == JOptionPane.YES_OPTION;
+	}
+
+	/** List what a phase change will do to the plan's devices.
+	 * Like the server's device action job, gate arms with a device
+	 * action in the phase open and the plan's other arms close; each
+	 * DMS shows the pattern of its highest priority action in the
+	 * phase, or is blanked.  Devices already in that state are listed
+	 * with "leave" wording, and offline devices are marked in orange.
+	 * @return List items, already escaped for HTML. */
+	private ArrayList<String> listChanges(ActionPlan ap, PlanPhase pp) {
+		ArrayList<DeviceAction> acts = new ArrayList<DeviceAction>();
+		HashSet<String> tags = new HashSet<String>();
+		Iterator<DeviceAction> it = DeviceActionHelper.iterator(ap);
+		while (it.hasNext()) {
+			DeviceAction da = it.next();
+			if (da.getPhase() == pp) {
+				acts.add(da);
+				tags.add(da.getHashtag());
+			}
+		}
+		ArrayList<String> items = new ArrayList<String>();
+		for (GateArm ga: ActionPlanHelper.findGateArms(ap)) {
+			boolean open = new Hashtags(ga.getNotes())
+				.containsAny(tags);
+			GateArmState st = GateArmState.fromOrdinal(
+				ga.getArmState());
+			String key;
+			if (open) {
+				key = (st == GateArmState.OPEN)
+				    ? "gate.arm.confirm.arm.leave.open"
+				    : "gate.arm.confirm.arm.open";
+			} else {
+				key = (st == GateArmState.CLOSED)
+				    ? "gate.arm.confirm.arm.leave.closed"
+				    : "gate.arm.confirm.arm.close";
+			}
+			items.add(item(String.format(I18N.get(key),
+				ga.getName()), st == GateArmState.UNKNOWN));
+		}
+		for (DMS dms: ActionPlanHelper.findDms(ap)) {
+			Hashtags dt = new Hashtags(dms.getNotes());
+			DeviceAction best = null;
+			for (DeviceAction da: acts) {
+				if (dt.contains(da.getHashtag()) && (best == null
+				 || da.getMsgPriority() > best.getMsgPriority()))
+					best = da;
+			}
+			MsgPattern pat = (best != null)
+				? best.getMsgPattern()
+				: null;
+			SignMessage sm = dms.getMsgCurrent();
+			boolean off = DMSHelper.isOffline(dms);
+			if (pat != null) {
+				String key = isShowing(sm, pat)
+				    ? "gate.arm.confirm.dms.leave.show"
+				    : "gate.arm.confirm.dms.show";
+				items.add(item(String.format(I18N.get(key),
+					pat.getName(), dms.getName()), off));
+			} else {
+				String key = SignMessageHelper.isBlank(sm)
+				    ? "gate.arm.confirm.dms.leave.blank"
+				    : "gate.arm.confirm.dms.blank";
+				items.add(item(String.format(I18N.get(key),
+					dms.getName()), off));
+			}
+		}
+		return items;
+	}
+
+	/** Make one HTML list item, with an orange note if the device
+	 * is offline */
+	static private String item(String text, boolean offline) {
+		return offline
+		      ? html(text) + " <font color=\"" + OFFLINE_COLOR +
+		        "\">" + html(I18N.get("gate.arm.confirm.offline")) +
+		        "</font>"
+		      : html(text);
+	}
+
+	/** Check if a sign message already shows a message pattern */
+	static private boolean isShowing(SignMessage sm, MsgPattern pat) {
+		if (sm == null || pat.getMulti() == null)
+			return false;
+		String cur = new MultiString(sm.getMulti()).normalize()
+			.toString();
+		String want = new MultiString(pat.getMulti()).normalize()
+			.toString();
+		return cur.equals(want);
+	}
+
+	/** Escape text for an HTML label */
+	static private String html(String t) {
+		return t.replace("&", "&amp;").replace("<", "&lt;")
+			.replace(">", "&gt;");
 	}
 
 	/** Proxy watcher */

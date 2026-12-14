@@ -3,7 +3,7 @@
  * Copyright (C) 2009-2026  Minnesota Department of Transportation
  * Copyright (C) 2009-2015  AHMCT, University of California
  * Copyright (C) 2012-2021  Iteris Inc.
- * Copyright (C) 2015-2024  SRF Consulting Group
+ * Copyright (C) 2015-2026  SRF Consulting Group
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,7 +26,7 @@ import us.mn.state.dot.tms.utils.I18N;
  * @author Douglas Lau
  * @author Michael Darter
  * @author Travis Swanston
- * @author John L. Stanley
+ * @author John L. Stanley - SRF Consulting
  */
 public enum SystemAttrEnum {
 	ACTION_PLAN_ALERT_LIST(""),
@@ -61,6 +61,9 @@ public enum SystemAttrEnum {
 	EMAIL_SENDER_SERVER(String.class),
 	EMAIL_SMTP_HOST(String.class),
 	GATE_ARM_ALERT_TIMEOUT_SECS(90, 10),
+	GATE_CONFIRM_CHANGE(false),
+	GATE_CONFIRM_CLOSE(false),
+	GATE_CONFIRM_OPEN(false),
 	GPS_JITTER_M(100, 0, 2000),
 	HELP_TROUBLE_TICKET_ENABLE(false),
 	HELP_TROUBLE_TICKET_URL(String.class),

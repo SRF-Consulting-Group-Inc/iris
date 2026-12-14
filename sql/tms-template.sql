@@ -83,6 +83,9 @@ email_rate_limit_hours	0
 email_sender_server	
 email_smtp_host	
 gate_arm_alert_timeout_secs	90
+gate_confirm_change	false
+gate_confirm_close	false
+gate_confirm_open	false
 gps_jitter_m	100
 help_trouble_ticket_enable	false
 help_trouble_ticket_url	
