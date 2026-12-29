@@ -51,7 +51,7 @@ System Attribute                 | Description
 `email_sender_server`            | Sender email address of IRIS server
 `email_smtp_host`                | SMTP host for sending email
 `gate_arm_alert_timeout_secs`    | Time to wait before sending gate arm alerts after comm failure
-`gate_confirm`                   | Ask for confirmation when a gate arm Open, Change or Close button is pressed
+`gate_confirm`                   | Ask operator for confirmation before changing the phase of a gate arm plan
 `gps_jitter_m`                   | Threshold (m) for GPS change to update device location
 `help_trouble_ticket_enable`     | Enable help menu item for creating trouble tickets
 `help_trouble_ticket_url`        | URL of Trac trouble ticket system

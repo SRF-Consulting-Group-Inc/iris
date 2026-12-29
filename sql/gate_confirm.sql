@@ -1,9 +1,10 @@
 -- Add the gate arm confirmation system attribute.
 --
 -- gate_confirm turns on a confirmation dialog for the Open, Change and
--- Close buttons on the Gates tab.  It defaults to false (no dialog).  If
--- the row already exists it is left alone, so running this again does not
--- change a site's setting.
+-- Close buttons on the Gates tab, and for phase changes of gate arm plans
+-- on the Plan tab.  It defaults to false (no dialog).  If the row already
+-- exists it is left alone, so running this again does not change a site's
+-- setting.
 --
 -- An earlier version used one attribute per button: gate_confirm_open,
 -- gate_confirm_change and gate_confirm_close.  If any of those is true,
