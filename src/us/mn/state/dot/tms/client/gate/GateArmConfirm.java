@@ -27,6 +27,7 @@ import us.mn.state.dot.tms.DMS;
 import us.mn.state.dot.tms.DMSHelper;
 import us.mn.state.dot.tms.DmsLock;
 import us.mn.state.dot.tms.GateArm;
+import us.mn.state.dot.tms.GateArmInterlock;
 import us.mn.state.dot.tms.GateArmState;
 import us.mn.state.dot.tms.Hashtags;
 import us.mn.state.dot.tms.Incident;
@@ -50,6 +51,10 @@ import us.mn.state.dot.tms.utils.MultiString;
  * @author John L. Stanley - SRF Consulting
  */
 abstract public class GateArmConfirm {
+
+	/** Color of the notes (dark orange, readable on the dialog
+	 * background) */
+	static private final String NOTE_COLOR = "#B34700";
 
 	/** Check if a phase change must be confirmed.
 	 * @param ap Action plan.
@@ -96,8 +101,8 @@ abstract public class GateArmConfirm {
 	 *
 	 * Another operator, a schedule or the devices themselves may change
 	 * something while the dialog is open.  If the plan changed, nothing
-	 * is done.  If something else would be sent to a device, the operator
-	 * is asked again with the new list.
+	 * is done.  If something else would be sent to a device, or it has a
+	 * new warning, the operator is asked again with the new list.
 	 * @return true if the operator pressed Yes for the current list. */
 	public boolean confirm() {
 		PlanPhase before = plan.getPhase();
@@ -183,6 +188,11 @@ abstract public class GateArmConfirm {
 		return sb.toString();
 	}
 
+	/** Get the interlock of a gate arm */
+	static private GateArmInterlock getInterlock(GateArm ga) {
+		return GateArmInterlock.fromOrdinal(ga.getInterlock());
+	}
+
 	/** What a phase change will do to one device */
 	static private class Item {
 
@@ -196,14 +206,35 @@ abstract public class GateArmConfirm {
 		private final boolean sends;
 
 		/** Text, escaped for HTML */
-		private final String text;
+		private final StringBuilder text;
+
+		/** Warnings about the device */
+		private final ArrayList<String> warnings =
+			new ArrayList<String>();
 
 		/** Create a new item */
 		private Item(Object d, String tg, boolean s, String txt) {
 			device = d;
 			target = tg;
 			sends = s;
-			text = html(txt);
+			text = new StringBuilder(html(txt));
+		}
+
+		/** Add an orange note.
+		 * @param note Text of the note, or null for none. */
+		private void addNote(String note) {
+			if (note != null)
+				text.append(orange(note));
+		}
+
+		/** Add an orange note which the operator must see before the
+		 * phase change.
+		 * @param note Text of the note, or null for none. */
+		private void addWarning(String note) {
+			if (note != null) {
+				addNote(note);
+				warnings.add(note);
+			}
 		}
 
 		/** Check if the operator needs to review the item again.  A
@@ -213,7 +244,9 @@ abstract public class GateArmConfirm {
 			for (Item p: prev.items) {
 				if (p.device == device) {
 					return !target.equals(p.target) ||
-					       (sends && !p.sends);
+					       (sends && !p.sends) ||
+					       !p.warnings.containsAll(
+							warnings);
 				}
 			}
 			return true;
@@ -252,7 +285,9 @@ abstract public class GateArmConfirm {
 	 * Like the server's device action job, gate arms with a device
 	 * action in the phase open and the plan's other arms close.  Devices
 	 * already in that state (or moving to it) have "leave" or "continue"
-	 * wording. */
+	 * wording.  Offline devices, and gate arms which are moving the
+	 * other way, have a fault or are blocked by an interlock, are marked
+	 * in orange. */
 	static private Changes listChanges(ActionPlan ap, PlanPhase pp) {
 		HashSet<String> tags = new HashSet<String>();
 		Iterator<DeviceAction> it = DeviceActionHelper.iterator(ap);
@@ -278,8 +313,14 @@ abstract public class GateArmConfirm {
 				    ? "gate.arm.confirm.arm.open"
 				    : "gate.arm.confirm.arm.close";
 			}
-			changes.add(new Item(ga, open ? "open" : "closed", sends,
-				String.format(I18N.get(key), ga.getName())));
+			Item item = new Item(ga, open ? "open" : "closed", sends,
+				String.format(I18N.get(key), ga.getName()));
+			item.addWarning(stateNote(st));
+			if (sends) {
+				item.addNote(motionNote(st));
+				item.addWarning(blockedNote(ga, open));
+			}
+			changes.add(item);
 		}
 		ArrayList<DeviceAction> acts = findMessages(ap, pp);
 		for (DMS dms: ActionPlanHelper.findDms(ap))
@@ -337,7 +378,12 @@ abstract public class GateArmConfirm {
 		String target = (same || sent)
 			? res.label + ": " + res.multi
 			: "as is";
-		return new Item(dms, target, sent && !same, text);
+		Item item = new Item(dms, target, sent && !same, text);
+		if (DMSHelper.isOffline(dms))
+			item.addWarning(I18N.get("gate.arm.confirm.offline"));
+		if (res.live)
+			item.addWarning(I18N.get("gate.arm.confirm.dms.live"));
+		return item;
 	}
 
 	/** Message the server will choose for a sign */
@@ -504,6 +550,61 @@ abstract public class GateArmConfirm {
 				da.getMsgPattern().getName())
 		      : String.format(I18N.get("gate.arm.confirm.dms.plan"),
 				da.getActionPlan().getName());
+	}
+
+	/** Get the note for a gate arm's state.
+	 * @param st Gate arm state.
+	 * @return Note, or null if the arm is online without a fault. */
+	static private String stateNote(GateArmState st) {
+		switch (st) {
+		case UNKNOWN:
+			return I18N.get("gate.arm.confirm.offline");
+		case FAULT:
+			return I18N.get("gate.arm.confirm.fault");
+		default:
+			return null;
+		}
+	}
+
+	/** Get the note for a gate arm whose interlock blocks a move.
+	 * An open or close interlock may clear when related gate arms move,
+	 * so the arm might still move afterwards.
+	 * @param ga Gate arm.
+	 * @param open true to open the arm, false to close it.
+	 * @return Note, or null if the move is allowed. */
+	static private String blockedNote(GateArm ga, boolean open) {
+		GateArmInterlock gai = getInterlock(ga);
+		if (gai == null)
+			return null;
+		if (open) {
+			return gai.isOpenAllowed()
+			      ? null
+			      : I18N.get("gate.arm.confirm.arm.deny_open");
+		} else {
+			return gai.isCloseAllowed()
+			      ? null
+			      : I18N.get("gate.arm.confirm.arm.deny_close");
+		}
+	}
+
+	/** Get the note for a gate arm which will reverse.
+	 * @param st Gate arm state.
+	 * @return Note, or null if the arm is not moving. */
+	static private String motionNote(GateArmState st) {
+		switch (st) {
+		case OPENING:
+			return I18N.get("gate.arm.confirm.arm.opening");
+		case CLOSING:
+			return I18N.get("gate.arm.confirm.arm.closing");
+		default:
+			return null;
+		}
+	}
+
+	/** Make an orange HTML note */
+	static private String orange(String note) {
+		return " <font color=\"" + NOTE_COLOR + "\">" +
+			html(note) + "</font>";
 	}
 
 	/** Check if a sign message has the same text as a MULTI string */
