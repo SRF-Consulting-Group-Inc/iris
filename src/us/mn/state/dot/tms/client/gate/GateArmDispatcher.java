@@ -120,7 +120,8 @@ public class GateArmDispatcher extends IPanel {
 	/** Action to open the gate arm */
 	private final IAction open_act = new IAction("gate.arm.open") {
 		protected void doActionPerformed(ActionEvent e) {
-			setPhase(PlanPhase.GATE_ARM_OPEN);
+			requestPhase(this, PlanPhase.GATE_ARM_OPEN,
+				"gate.arm.confirm.open");
 		}
 	};
 
@@ -129,23 +130,45 @@ public class GateArmDispatcher extends IPanel {
 		"gate.arm.change")
 	{
 		protected void doActionPerformed(ActionEvent e) {
-			setPhase(PlanPhase.GATE_ARM_CHANGE);
+			requestPhase(this, PlanPhase.GATE_ARM_CHANGE,
+				"gate.arm.confirm.change");
 		}
 	};
 
 	/** Action to close the gate arm */
 	private final IAction close_act = new IAction("gate.arm.close") {
 		protected void doActionPerformed(ActionEvent e) {
-			setPhase(PlanPhase.GATE_ARM_CLOSED);
+			requestPhase(this, PlanPhase.GATE_ARM_CLOSED,
+				"gate.arm.confirm.close");
 		}
 	};
 
-	/** Set action plan phase */
-	private void setPhase(String n) {
-		ActionPlan ap = selected;
+	/** Request an action plan phase, asking the operator to confirm
+	 * first if required.
+	 * @param act Button action, which must still be enabled after the
+	 *            dialog closes.
+	 * @param n Name of the requested phase.
+	 * @param title I18n key of the dialog title. */
+	private void requestPhase(final IAction act, String n, String title) {
+		final ActionPlan ap = selected;
 		PlanPhase pp = PlanPhaseHelper.lookup(n);
-		if (ap != null && pp != null)
-			ap.setPhase(pp);
+		if (ap == null || pp == null)
+			return;
+		if (GateArmConfirm.isRequired(ap)) {
+			GateArmConfirm gac = new GateArmConfirm(this, ap, pp,
+				I18N.get(title))
+			{
+				protected boolean isSelected() {
+					return ap == selected;
+				}
+				protected boolean isEnabled() {
+					return act.isEnabled();
+				}
+			};
+			if (!gac.confirm())
+				return;
+		}
+		ap.setPhase(pp);
 	}
 
 	/** Proxy watcher */
