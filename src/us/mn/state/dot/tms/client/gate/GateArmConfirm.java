@@ -56,6 +56,10 @@ abstract public class GateArmConfirm {
 	 * background) */
 	static private final String NOTE_COLOR = "#B34700";
 
+	/** Background color of the warning banner (dark red, readable with
+	 * white text) */
+	static private final String BANNER_COLOR = "#B00000";
+
 	/** Check if a phase change must be confirmed.
 	 * @param ap Action plan.
 	 * @return true if the gate_confirm system attribute is true and the
@@ -99,12 +103,19 @@ abstract public class GateArmConfirm {
 
 	/** Ask the operator to confirm the phase change.
 	 *
+	 * The server does not perform the actions of an inactive plan, so
+	 * its dialog only has a Cancel button.
+	 *
 	 * Another operator, a schedule or the devices themselves may change
 	 * something while the dialog is open.  If the plan changed, nothing
 	 * is done.  If something else would be sent to a device, or it has a
 	 * new warning, the operator is asked again with the new list.
 	 * @return true if the operator pressed Yes for the current list. */
 	public boolean confirm() {
+		if (!plan.getActive()) {
+			showCancelOnly(inactiveMessage());
+			return false;
+		}
 		PlanPhase before = plan.getPhase();
 		Changes prev = null;
 		Changes changes = listChanges(plan, phase);
@@ -129,6 +140,8 @@ abstract public class GateArmConfirm {
 	private String planChanged(PlanPhase before) {
 		if (!isSelected())
 			return I18N.get("gate.arm.confirm.changed.selected");
+		if (!plan.getActive())
+			return I18N.get("gate.arm.confirm.changed.inactive");
 		PlanPhase now = plan.getPhase();
 		if (now != before) {
 			return String.format(
@@ -141,21 +154,48 @@ abstract public class GateArmConfirm {
 	}
 
 	/** Show the confirmation dialog.
+	 *
+	 * With the gate arm system disabled, a plan without signs has nothing
+	 * to do, so the dialog only has a Cancel button.  A plan with signs
+	 * can always be confirmed, even when no device would change, since
+	 * its signs may only be reachable by going through this phase.
 	 * @param changes What the phase change will do.
 	 * @param prev List the operator already confirmed, but which is out
 	 *             of date; null the first time.
 	 * @return true if the operator pressed Yes. */
 	private boolean showConfirm(Changes changes, Changes prev) {
 		String msg = buildMessage(changes, prev);
+		if (!changes.isAllowed()) {
+			showCancelOnly(msg);
+			return false;
+		}
+		int type = changes.disabled
+			? JOptionPane.WARNING_MESSAGE
+			: JOptionPane.QUESTION_MESSAGE;
 		Object[] options = {
 			I18N.get("gate.arm.confirm.yes"),
 			I18N.get("gate.arm.confirm.no")
 		};
 		// No is the default, so Enter and Esc both cancel
 		return JOptionPane.showOptionDialog(parent, msg, title,
-			JOptionPane.YES_NO_OPTION,
-			JOptionPane.QUESTION_MESSAGE, null, options,
+			JOptionPane.YES_NO_OPTION, type, null, options,
 			options[1]) == JOptionPane.YES_OPTION;
+	}
+
+	/** Show a warning dialog which only has a Cancel button */
+	private void showCancelOnly(String msg) {
+		Object[] cancel = { I18N.get("gate.arm.confirm.cancel") };
+		JOptionPane.showOptionDialog(parent, msg, title,
+			JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+			null, cancel, cancel[0]);
+	}
+
+	/** Build the HTML message for an inactive plan */
+	static private String inactiveMessage() {
+		return "<html>" +
+			banner(I18N.get("gate.arm.confirm.inactive"),
+			       I18N.get("gate.arm.confirm.inactive.detail")) +
+			"</html>";
 	}
 
 	/** Build the HTML message of the confirmation dialog.
@@ -165,12 +205,16 @@ abstract public class GateArmConfirm {
 	 *             text (dialog text is normally all bold). */
 	static private String buildMessage(Changes changes, Changes prev) {
 		StringBuilder sb = new StringBuilder("<html>");
+		if (changes.disabled)
+			sb.append(disabledBanner(changes.any));
 		if (prev != null) {
 			sb.append("<b>");
 			sb.append(html(I18N.get("gate.arm.confirm.review")));
 			sb.append("</b><br><br>");
 		}
-		sb.append(html(I18N.get("gate.arm.confirm.ask")));
+		sb.append(html(I18N.get(changes.isAllowed()
+			? "gate.arm.confirm.ask"
+			: "gate.arm.confirm.nothing")));
 		sb.append("<ul>");
 		for (Item item: changes.items) {
 			boolean plain = prev != null &&
@@ -182,15 +226,48 @@ abstract public class GateArmConfirm {
 			sb.append("</li>");
 		}
 		sb.append("</ul>");
-		if (!changes.any)
+		if (changes.isAllowed() && !changes.any)
 			sb.append(html(I18N.get("gate.arm.confirm.phase_only")));
 		sb.append("</html>");
 		return sb.toString();
 	}
 
+	/** Check if the gate arm system is disabled.  The server reports
+	 * this in the interlock of each gate arm. */
+	static private boolean isSystemDisabled(ActionPlan ap) {
+		for (GateArm ga: ActionPlanHelper.findGateArms(ap)) {
+			if (getInterlock(ga) == GateArmInterlock.SYSTEM_DISABLE)
+				return true;
+		}
+		return false;
+	}
+
 	/** Get the interlock of a gate arm */
 	static private GateArmInterlock getInterlock(GateArm ga) {
 		return GateArmInterlock.fromOrdinal(ga.getInterlock());
+	}
+
+	/** Make the HTML banner for a disabled gate arm system.
+	 * @param signs true if any signs will change, since they are not
+	 *              affected. */
+	static private String disabledBanner(boolean signs) {
+		String detail = I18N.get("gate.arm.confirm.disabled.detail");
+		if (signs) {
+			detail += "  " +
+				I18N.get("gate.arm.confirm.disabled.signs");
+		}
+		return banner(I18N.get("gate.arm.confirm.disabled"), detail) +
+			"<br>";
+	}
+
+	/** Make an HTML warning banner */
+	static private String banner(String heading, String detail) {
+		return "<table width=\"100%\" cellpadding=\"6\" bgcolor=\"" +
+			BANNER_COLOR + "\"><tr><td><font color=\"#FFFFFF\"><b>" +
+			html(heading) +
+			"</b><br>" +
+			html(detail) +
+			"</font></td></tr></table>";
 	}
 
 	/** What a phase change will do to one device */
@@ -268,9 +345,22 @@ abstract public class GateArmConfirm {
 			any |= item.sends;
 		}
 
+		/** Is the gate arm system disabled? */
+		private boolean disabled = false;
+
+		/** Does the plan have any signs? */
+		private boolean has_signs = false;
+
+		/** Check if the operator may confirm the phase change */
+		private boolean isAllowed() {
+			return has_signs || !disabled;
+		}
+
 		/** Check if the operator needs to review the list again.
 		 * @param prev List the operator already confirmed. */
 		private boolean needsReview(Changes prev) {
+			if (disabled && !prev.disabled)
+				return true;
 			if (items.size() != prev.items.size())
 				return true;
 			for (Item item: items) {
@@ -285,7 +375,8 @@ abstract public class GateArmConfirm {
 	 * Like the server's device action job, gate arms with a device
 	 * action in the phase open and the plan's other arms close.  Devices
 	 * already in that state (or moving to it) have "leave" or "continue"
-	 * wording.  Offline devices, and gate arms which are moving the
+	 * wording, and so do all gate arms while the gate arm system is
+	 * disabled.  Offline devices, and gate arms which are moving the
 	 * other way, have a fault or are blocked by an interlock, are marked
 	 * in orange. */
 	static private Changes listChanges(ActionPlan ap, PlanPhase pp) {
@@ -297,16 +388,19 @@ abstract public class GateArmConfirm {
 				tags.add(da.getHashtag());
 		}
 		Changes changes = new Changes();
+		changes.disabled = isSystemDisabled(ap);
 		for (GateArm ga: ActionPlanHelper.findGateArms(ap)) {
 			boolean open = new Hashtags(ga.getNotes())
 				.containsAny(tags);
 			GateArmState st = GateArmState.fromOrdinal(
 				ga.getArmState());
-			boolean sends = open
+			boolean disabled = (getInterlock(ga) ==
+				GateArmInterlock.SYSTEM_DISABLE);
+			boolean sends = !disabled && (open
 				? st != GateArmState.OPEN &&
 				  st != GateArmState.OPENING
 				: st != GateArmState.CLOSED &&
-				  st != GateArmState.CLOSING;
+				  st != GateArmState.CLOSING);
 			String key = leaveKey(st);
 			if (sends) {
 				key = open
@@ -323,8 +417,10 @@ abstract public class GateArmConfirm {
 			changes.add(item);
 		}
 		ArrayList<DeviceAction> acts = findMessages(ap, pp);
-		for (DMS dms: ActionPlanHelper.findDms(ap))
+		for (DMS dms: ActionPlanHelper.findDms(ap)) {
+			changes.has_signs = true;
 			changes.add(createItem(dms, findResult(dms, acts, ap)));
+		}
 		return changes;
 	}
 
